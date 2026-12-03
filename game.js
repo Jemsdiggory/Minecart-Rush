@@ -1526,6 +1526,12 @@ window.addEventListener("keydown", (e) => {
     }
   }
 
+  if ([STATE.START, STATE.LEVEL_SELECT].includes(gameState) && !e.repeat && /^[1-3]$/.test(e.key)) {
+    const level = Number(e.key);
+    if (level <= unlockedLevel) runAction(() => startFromLevel(level));
+    return;
+  }
+
   if (gameState === STATE.PLAYING && !e.repeat) {
     if (e.key === "ArrowLeft" || key === "a") {
       moveLane(-1);
