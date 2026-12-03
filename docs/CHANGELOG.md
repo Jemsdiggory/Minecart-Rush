@@ -1,5 +1,13 @@
 ﻿# Changelog Minecart Rush
 
+## SFX MP3 dan Pilih Level
+
+Branch: `Audio` | Tanggal: 2026-12-03
+
+- Masalah/tujuan: Pastikan SFX MP3 aman dipakai dan level di panel cuma bisa dipilih setelah terbuka.
+- Perubahan: Klik UI sekarang lewat `runAction`, BGMenu cuma bunyi di Start, dan progres level tersimpan dengan kartu terkunci serta shortcut 1/2/3.
+- Cara uji: Hapus `unlockedLevel_minecart`, cek kartu terkunci, mulai game untuk buka Level 1, selesaikan Level 1 untuk buka Level 2, refresh, lalu pilih Level 2. Cek mute, BGM, dan SFX saat main.
+
 ## Lengkapi SFX Sesuai GDD
 
 Branch: `feat/audio-sfx` | Tanggal: 2026-11-24
