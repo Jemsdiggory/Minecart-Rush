@@ -119,9 +119,12 @@ function setState(newState) {
     stopMenuBgm();
   } else if (newState === STATE.PLAYING) {
     stopMenuBgm();
-  } else if (isMenuState(newState)) {
+  } else if (newState === STATE.START) {
     stopBgm();
     startMenuBgm(false);
+  } else if (newState === STATE.LEVEL_SELECT) {
+    stopBgm();
+    stopMenuBgm();
   } else {
     stopBgm();
     stopMenuBgm();
@@ -173,7 +176,7 @@ function getAudio() {
   if (muted) return;
   if (gameState === STATE.PLAYING && bgmAudio.paused) {
     bgmAudio.play().catch(() => {});
-  } else if (isMenuState(gameState) && menuBgmAudio.paused) {
+  } else if (gameState === STATE.START && menuBgmAudio.paused) {
     menuBgmAudio.play().catch(() => {});
   }
 }
@@ -217,7 +220,7 @@ function stopBgm() {
 }
 
 function startMenuBgm(restart = false) {
-  if (!isMenuState(gameState)) {
+  if (gameState !== STATE.START) {
     stopMenuBgm();
     return;
   }
@@ -290,7 +293,7 @@ function toggleMute() {
   if (!muted) {
     if (gameState === STATE.PLAYING && bgmAudio.paused) {
       bgmAudio.play().catch(() => {});
-    } else if (isMenuState(gameState) && menuBgmAudio.paused) {
+    } else if (gameState === STATE.START && menuBgmAudio.paused) {
       menuBgmAudio.play().catch(() => {});
     }
   }
