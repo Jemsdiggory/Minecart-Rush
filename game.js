@@ -1178,6 +1178,29 @@ function drawLevelCard(x, y, w, h, levelNum) {
   ctx.fillStyle = "#4A2B0E";
   ctx.fillText(difficulties[levelNum] || "", x + w / 2, y + h * 0.77);
 
+  if (levelNum > unlockedLevel) {
+    roundRect(x, y, w, h, 16);
+    ctx.fillStyle = "rgba(18, 12, 7, 0.68)";
+    ctx.fill();
+
+    const lockX = x + w / 2;
+    const lockY = y + h * 0.48;
+    ctx.beginPath();
+    ctx.arc(lockX, lockY, 10, Math.PI, 0);
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#D8C9AE";
+    ctx.stroke();
+    roundRect(lockX - 14, lockY, 28, 22, 4);
+    ctx.fillStyle = "#D8C9AE";
+    ctx.fill();
+
+    ctx.font = "bold 12px " + FONT_UI;
+    ctx.fillStyle = "#FFF5D6";
+    ctx.fillText("TERKUNCI", lockX, y + h * 0.88);
+  } else {
+    registerUiButton(`level:${levelNum}`, x, y, w, h, () => startFromLevel(levelNum));
+  }
+
   ctx.restore();
 }
 
@@ -1217,6 +1240,15 @@ function drawLevelSelectOverlay() {
     const cx = startX + idx * (cardW + cardGap);
     drawLevelCard(cx, cardY, cardW, cardH, lvlNum);
   });
+
+  ctx.font = "bold 13px " + FONT_UI;
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#F5EAD6";
+  ctx.fillText(
+    unlockedLevel === 0 ? "Mainkan dulu untuk membuka level" : "Pilih level yang sudah terbuka",
+    W / 2,
+    inner.bottom - 10
+  );
 
   // Tombol KEMBALI di bawah papan
   const backBtnW = 220;
