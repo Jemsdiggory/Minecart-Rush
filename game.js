@@ -83,6 +83,8 @@ let totalDistance = 0;
 let levelStartTotalDistance = 0;
 let lives = MAX_LIVES;
 let highScore = Number(localStorage.getItem("highScore_minecart")) || 0;
+const savedUnlockedLevel = Number.parseInt(localStorage.getItem("unlockedLevel_minecart") || "0", 10);
+let unlockedLevel = Number.isNaN(savedUnlockedLevel) ? 0 : Math.min(3, Math.max(0, savedUnlockedLevel));
 let gameState = STATE.START;
 let muted = localStorage.getItem("muted_minecart") === "true";
 let debugHitbox = false;
@@ -296,7 +298,15 @@ function toggleMute() {
 
 // ============= ALUR PERMAINAN ============= //
 
+function unlockLevel(level) {
+  const newUnlockedLevel = Math.min(3, Math.max(unlockedLevel, level));
+  if (newUnlockedLevel === unlockedLevel) return;
+  unlockedLevel = newUnlockedLevel;
+  localStorage.setItem("unlockedLevel_minecart", unlockedLevel);
+}
+
 function newGame() {
+  unlockLevel(1);
   score = 0;
   goldCollected = 0;
   totalDistance = 0;
@@ -305,6 +315,14 @@ function newGame() {
 
 function openLevelSelect() {
   setState(STATE.LEVEL_SELECT);
+}
+
+function startFromLevel(level) {
+  if (level > unlockedLevel || !LEVELS[level]) return;
+  score = 0;
+  goldCollected = 0;
+  totalDistance = 0;
+  startLevel(level);
 }
 
 function startLevel(level) {
@@ -516,6 +534,7 @@ function update() {
   const target = LEVELS[currentLevel].target;
   if (distance >= target) {
     if (currentLevel < 3) {
+      unlockLevel(currentLevel + 1);
       setState(STATE.LEVEL_COMPLETE);
       playLevelUpSound();
       stopBgm();
