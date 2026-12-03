@@ -12,6 +12,7 @@ const MAX_LIVES = 3;
 
 const STATE = {
   START: "START",
+  LEVEL_SELECT: "LEVEL_SELECT",
   PLAYING: "PLAYING",
   PAUSED: "PAUSED",
   LEVEL_COMPLETE: "LEVEL_COMPLETE",
@@ -82,6 +83,8 @@ let totalDistance = 0;
 let levelStartTotalDistance = 0;
 let lives = MAX_LIVES;
 let highScore = Number(localStorage.getItem("highScore_minecart")) || 0;
+const savedUnlockedLevel = Number.parseInt(localStorage.getItem("unlockedLevel_minecart") || "0", 10);
+let unlockedLevel = Number.isNaN(savedUnlockedLevel) ? 0 : Math.min(3, Math.max(0, savedUnlockedLevel));
 let gameState = STATE.START;
 let muted = localStorage.getItem("muted_minecart") === "true";
 let debugHitbox = false;
@@ -105,9 +108,27 @@ let popups = [];
 let sparks = []; // Partikel percikan roda
 let uiButtons = [];
 
+function isMenuState(state) {
+  return state === STATE.START || state === STATE.LEVEL_SELECT;
+}
+
 function setState(newState) {
   gameState = newState;
-  if (newState !== STATE.PLAYING) stopBgm();
+  if (newState === STATE.PAUSED) {
+    pauseBgm();
+    stopMenuBgm();
+  } else if (newState === STATE.PLAYING) {
+    stopMenuBgm();
+  } else if (newState === STATE.START) {
+    stopBgm();
+    startMenuBgm(false);
+  } else if (newState === STATE.LEVEL_SELECT) {
+    stopBgm();
+    stopMenuBgm();
+  } else {
+    stopBgm();
+    stopMenuBgm();
+  }
 }
 
 function resetTimer() {
@@ -115,113 +136,139 @@ function resetTimer() {
   lastTime = null;
 }
 
-// ============= AUDIO (Web Audio API) ============= //
-let audioCtx = null;
-let masterGain = null;
-let bgmGain = null;
-let bgmTimer = null;
-let bgmNextTime = 0;
+// ============= AUDIO (SFX & BGM dari folder Sfx) ============= //
+const AUDIO_META = {
+  bgm:           { src: "Sfx/BGM.mp3",            volume: 0.45, loop: true },
+  menuBgm:       { src: "Sfx/BGMenu.mp3",         volume: 0.45, loop: true },
+  gold:          { src: "Sfx/Koin.mp3",           volume: 0.7,  pool: 4 },
+  hit:           { src: "Sfx/NabrakObstacle.mp3", volume: 0.8,  pool: 3 },
+  gameOver:      { src: "Sfx/GameOver.mp3",       volume: 0.8,  pool: 1 },
+  levelComplete: { src: "Sfx/LevelSelesai.mp3",   volume: 0.8,  pool: 1 },
+  click:         { src: "Sfx/ButtonClk.mp3",      volume: 0.6,  pool: 4 }
+};
+
+function createAudioInstance(meta) {
+  const audio = new Audio(meta.src);
+  audio.preload = "auto";
+  audio.volume = meta.volume;
+  audio.loop = Boolean(meta.loop);
+  audio.muted = muted;
+  return audio;
+}
+
+const bgmAudio = createAudioInstance(AUDIO_META.bgm);
+const menuBgmAudio = createAudioInstance(AUDIO_META.menuBgm);
+const sfxPools = {};
+const sfxPoolIndex = {};
+
+Object.keys(AUDIO_META).forEach((key) => {
+  if (key === "bgm" || key === "menuBgm") return;
+  const meta = AUDIO_META[key];
+  const count = meta.pool || 1;
+  sfxPools[key] = Array.from({ length: count }, () => createAudioInstance(meta));
+  sfxPoolIndex[key] = 0;
+});
 
 function getAudio() {
-  if (!audioCtx) {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    masterGain = audioCtx.createGain();
-    masterGain.gain.value = muted ? 0 : 1;
-    masterGain.connect(audioCtx.destination);
-  }
-  if (audioCtx.state === "suspended") audioCtx.resume();
-  return audioCtx;
-}
-
-function playTone(freq, start, duration, type = "sine", volume = 0.2, dest = masterGain) {
-  try {
-    const audio = getAudio();
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, start);
-    gain.gain.setValueAtTime(volume, start);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-    osc.connect(gain);
-    gain.connect(dest);
-    osc.start(start);
-    osc.stop(start + duration);
-  } catch (e) {}
-}
-
-function scheduleBgm() {
-  if (gameState !== STATE.PLAYING || !bgmGain || audioCtx.state === "closed") return;
-  const now = audioCtx.currentTime;
-  const speed = LEVELS[currentLevel].speed;
-  const interval = 1.5 / speed;
-
-  while (bgmNextTime < now + 0.5) {
-    playTone(100, bgmNextTime, interval * 0.8, "square", 0.1, bgmGain);
-    playTone(80, bgmNextTime + interval, interval * 0.8, "square", 0.08, bgmGain);
-    bgmNextTime += interval * 2;
+  // Memastikan status mute & BGM tersinkronisasi pada interaksi pertama (termasuk HP)
+  bgmAudio.muted = muted;
+  menuBgmAudio.muted = muted;
+  if (muted) return;
+  if (gameState === STATE.PLAYING && bgmAudio.paused) {
+    bgmAudio.play().catch(() => {});
+  } else if (gameState === STATE.START && menuBgmAudio.paused) {
+    menuBgmAudio.play().catch(() => {});
   }
 }
 
-function startBgm() {
+function playSfx(key) {
+  if (muted) return;
+  const pool = sfxPools[key];
+  if (!pool || pool.length === 0) return;
+
+  const idx = sfxPoolIndex[key];
+  sfxPoolIndex[key] = (idx + 1) % pool.length;
+  const audio = pool[idx];
+
+  audio.muted = muted;
+  audio.volume = AUDIO_META[key].volume;
+  audio.currentTime = 0;
+  audio.play().catch(() => {});
+}
+
+function startBgm(restart = true) {
   if (gameState !== STATE.PLAYING) {
     stopBgm();
     return;
   }
-  stopBgm();
-  const audio = getAudio();
-  bgmGain = audio.createGain();
-  bgmGain.connect(masterGain);
-  bgmNextTime = audio.currentTime + 0.1;
-  scheduleBgm();
-  bgmTimer = setInterval(scheduleBgm, 100);
+  stopMenuBgm();
+  bgmAudio.muted = muted;
+  bgmAudio.volume = AUDIO_META.bgm.volume;
+  if (restart) {
+    bgmAudio.currentTime = 0;
+  }
+  bgmAudio.play().catch(() => {});
+}
+
+function pauseBgm() {
+  bgmAudio.pause();
 }
 
 function stopBgm() {
-  clearInterval(bgmTimer);
-  if (bgmGain) {
-    try { bgmGain.disconnect(); } catch (e) {}
+  bgmAudio.pause();
+  bgmAudio.currentTime = 0;
+}
+
+function startMenuBgm(restart = false) {
+  if (gameState !== STATE.START) {
+    stopMenuBgm();
+    return;
   }
-  bgmGain = null;
+  menuBgmAudio.muted = muted;
+  menuBgmAudio.volume = AUDIO_META.menuBgm.volume;
+  if (restart) {
+    menuBgmAudio.currentTime = 0;
+  }
+  if (!muted && menuBgmAudio.paused) {
+    menuBgmAudio.play().catch(() => {});
+  }
+}
+
+function stopMenuBgm() {
+  menuBgmAudio.pause();
+  menuBgmAudio.currentTime = 0;
 }
 
 function pauseGame() {
   if (gameState !== STATE.PLAYING) return;
   setState(STATE.PAUSED);
-  stopBgm();
 }
 
 function resumeGame() {
   if (gameState !== STATE.PAUSED) return;
   resetTimer();
   setState(STATE.PLAYING);
-  startBgm();
+  startBgm(false);
 }
 
 function playGoldSound() {
-  const t = getAudio().currentTime;
-  playTone(987.77, t, 0.1, "sine", 0.2);
-  playTone(1318.51, t + 0.08, 0.15, "sine", 0.2);
+  playSfx("gold");
 }
 
 function playHitSound() {
-  const t = getAudio().currentTime;
-  playTone(150, t, 0.3, "sawtooth", 0.3);
-  playTone(100, t + 0.1, 0.3, "square", 0.3);
+  playSfx("hit");
 }
 
 function playGameOverSound() {
-  const t = getAudio().currentTime;
-  [440, 349.23, 293.66, 220].forEach((f, i) => playTone(f, t + i * 0.16, 0.2, "sawtooth", 0.2));
+  playSfx("gameOver");
 }
 
 function playLevelUpSound() {
-  const t = getAudio().currentTime;
-  [523.25, 659.25, 783.99, 1046.50].forEach((f, i) => playTone(f, t + i * 0.15, 0.3, "square", 0.2));
+  playSfx("levelComplete");
 }
 
 function playClickSound() {
-  const t = getAudio().currentTime;
-  playTone(880, t, 0.06, "square", 0.12);
+  playSfx("click");
 }
 
 function runAction(action) {
@@ -230,24 +277,55 @@ function runAction(action) {
 }
 
 function playWinSound() {
-  const t = getAudio().currentTime;
-  [523.25, 659.25, 783.99, 1046.50, 1318.51, 1567.98].forEach((f, i) => playTone(f, t + i * 0.18, 0.4, "square", 0.2));
+  playSfx("levelComplete");
 }
 
 function toggleMute() {
   muted = !muted;
   localStorage.setItem("muted_minecart", muted);
-  getAudio();
-  if (masterGain) masterGain.gain.value = muted ? 0 : 1;
+  bgmAudio.muted = muted;
+  menuBgmAudio.muted = muted;
+  Object.values(sfxPools).forEach((pool) => {
+    pool.forEach((audio) => {
+      audio.muted = muted;
+    });
+  });
+  if (!muted) {
+    if (gameState === STATE.PLAYING && bgmAudio.paused) {
+      bgmAudio.play().catch(() => {});
+    } else if (gameState === STATE.START && menuBgmAudio.paused) {
+      menuBgmAudio.play().catch(() => {});
+    }
+  }
 }
 
 // ============= ALUR PERMAINAN ============= //
 
+function unlockLevel(level) {
+  const newUnlockedLevel = Math.min(3, Math.max(unlockedLevel, level));
+  if (newUnlockedLevel === unlockedLevel) return;
+  unlockedLevel = newUnlockedLevel;
+  localStorage.setItem("unlockedLevel_minecart", unlockedLevel);
+}
+
 function newGame() {
+  unlockLevel(1);
   score = 0;
   goldCollected = 0;
   totalDistance = 0;
   startLevel(1);
+}
+
+function openLevelSelect() {
+  setState(STATE.LEVEL_SELECT);
+}
+
+function startFromLevel(level) {
+  if (level > unlockedLevel || !LEVELS[level]) return;
+  score = 0;
+  goldCollected = 0;
+  totalDistance = 0;
+  startLevel(level);
 }
 
 function startLevel(level) {
@@ -288,6 +366,8 @@ function goToMenu() {
   items = [];
   popups = [];
   sparks = [];
+  bgOffset = 0;
+  trackOffset = 0;
   currentLane = 1;
   player.x = LANES[currentLane];
   player.invulnerable = 0;
@@ -437,11 +517,11 @@ function update() {
         playGoldSound();
         popups.push({ x: item.x, y: player.y - 16, text: `+${pts}`, life: 30, color: "#FFD54F" });
         item.markedForDeletion = true;
-      } else if (player.invulnerable === 0) {
+      } else if (!item.hit && player.invulnerable === 0) {
+        item.hit = true;
         lives--;
         playHitSound();
         player.invulnerable = 60;
-        item.markedForDeletion = true;
 
         if (lives <= 0) {
           endGame(STATE.GAME_OVER);
@@ -457,6 +537,7 @@ function update() {
   const target = LEVELS[currentLevel].target;
   if (distance >= target) {
     if (currentLevel < 3) {
+      unlockLevel(currentLevel + 1);
       setState(STATE.LEVEL_COMPLETE);
       playLevelUpSound();
       stopBgm();
@@ -478,17 +559,20 @@ function roundRect(x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawBackground() {
+function drawBackground(showRails = true) {
   ctx.fillStyle = "#362E26";
   ctx.fillRect(0, 0, W, H);
 
   // 1. Gambar lorong tambang (Background.png) scrolling mulus
   if (isSpriteReady("bg")) {
-    const startY = Math.floor(bgOffset) - BG_TILE_H;
+    const offset = showRails ? Math.floor(bgOffset) : 0;
+    const startY = offset - BG_TILE_H;
     for (let y = startY; y < H; y += BG_TILE_H) {
       ctx.drawImage(sprites.bg, 0, 0, SPRITE_META.bg.sw, SPRITE_META.bg.sh, 0, y, W, BG_TILE_H + 1);
     }
   }
+
+  if (!showRails) return;
 
   // 2. Gambar 3 jalur rel (Rel.png)
   // Jika ada rintangan "broken" (Relrusak) di jalur tersebut, potong area rel utuh
@@ -791,25 +875,78 @@ function drawPopups() {
   ctx.restore();
 }
 
-function registerUiButton(x, y, w, h, action) {
-  uiButtons.push({ x, y, w, h, action: () => runAction(action) });
+const pointerState = {
+  x: -999,
+  y: -999,
+  down: false,
+  downBtnId: null,
+  clickBtnId: null,
+  clickTimer: 0,
+  pendingAction: null
+};
+
+const BUTTON_CLICK_ANIM_MS = 85;
+
+function isPointInRect(px, py, x, y, w, h) {
+  return px >= x && px <= x + w && py >= y && py <= y + h;
+}
+
+function getButtonAnimState(btnId, hitX, hitY, hitW, hitH) {
+  const isPressed =
+    pointerState.downBtnId === btnId ||
+    (pointerState.clickBtnId === btnId && pointerState.clickTimer > 0);
+  const isHovered = !isPressed && isPointInRect(pointerState.x, pointerState.y, hitX, hitY, hitW, hitH);
+  return {
+    isPressed,
+    isHovered,
+    scale: isPressed ? 0.94 : isHovered ? 1.03 : 1,
+    offsetY: isPressed ? 3 : isHovered ? -1 : 0
+  };
+}
+
+function registerUiButton(id, x, y, w, h, action) {
+  uiButtons.push({ id, x, y, w, h, rawAction: action, action: () => runAction(action) });
+}
+
+function triggerUiButton(button) {
+  if (!button || pointerState.pendingAction) return;
+  pointerState.clickBtnId = button.id;
+  pointerState.clickTimer = BUTTON_CLICK_ANIM_MS;
+  pointerState.pendingAction = button.rawAction;
 }
 
 // Menggambar tombol dengan sprite asli (btnmulai.png / btnrestart.png) atau papan kayu senada
 function drawMineButton(x, y, w, h, button) {
   const { text, spriteKey, variant = "gold", action } = button;
+  const btnId = `${gameState}:${spriteKey || text}:${Math.round(x)}:${Math.round(y)}`;
+  const { isPressed, isHovered, scale, offsetY } = getButtonAnimState(btnId, x, y, w, h);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
 
   if (spriteKey && isSpriteReady(spriteKey)) {
+    ctx.save();
+    ctx.translate(cx, cy + offsetY);
+    ctx.scale(scale, scale);
+    ctx.translate(-cx, -cy);
+    if (isHovered) {
+      ctx.filter = "brightness(1.08)";
+    } else if (isPressed) {
+      ctx.filter = "brightness(0.9)";
+    }
     drawSprite(spriteKey, x, y, w, h);
-    registerUiButton(x, y, w, h, action);
+    ctx.restore();
+    registerUiButton(btnId, x, y, w, h, action);
     return;
   }
 
   ctx.save();
+  ctx.translate(cx, cy + offsetY);
+  ctx.scale(scale, scale);
+  ctx.translate(-cx, -cy);
 
-  // Bayangan bawah papan tombol
-  roundRect(x, y + 4, w, h, 10);
-  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  // Bayangan bawah papan tombol (mengecil saat ditekan)
+  roundRect(x, y + (isPressed ? 1.5 : 4), w, h, 10);
+  ctx.fillStyle = isPressed ? "rgba(0, 0, 0, 0.25)" : "rgba(0, 0, 0, 0.45)";
   ctx.fill();
 
   // Badan papan kayu tambang
@@ -831,8 +968,16 @@ function drawMineButton(x, y, w, h, button) {
   ctx.fillStyle = plankGrad;
   ctx.fill();
 
+  // Efek kilau saat hover atau redup tipis saat ditekan
+  if (isHovered || isPressed) {
+    roundRect(x, y, w, h, 10);
+    ctx.fillStyle = isPressed ? "rgba(0, 0, 0, 0.16)" : "rgba(255, 240, 200, 0.10)";
+    ctx.fill();
+  }
+
   ctx.lineWidth = 3;
   ctx.strokeStyle = "#221308";
+  roundRect(x, y, w, h, 10);
   ctx.stroke();
 
   // Lis besi bagian bawah papan (menyerupai btnmulai.png & btnrestart.png)
@@ -856,7 +1001,7 @@ function drawMineButton(x, y, w, h, button) {
   ctx.fillText(text, x + w / 2, y + h / 2 - 2);
 
   ctx.restore();
-  registerUiButton(x, y, w, h, action);
+  registerUiButton(btnId, x, y, w, h, action);
 }
 
 function getPrimaryAction() {
@@ -886,16 +1031,61 @@ function drawDisplayBoard(x, y, w, h) {
   };
 }
 
+function drawHighScoreBadge() {
+  ctx.save();
+  const label = `🏆 High Score: ${highScore}`;
+  ctx.font = "bold 16px " + FONT_UI;
+  const textW = ctx.measureText(label).width;
+  const x = 18;
+  const y = 18;
+  const w = Math.max(210, textW + 46);
+  const h = 42;
+
+  // Bayangan bawah
+  roundRect(x, y + 3, w, h, 8);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  ctx.fill();
+
+  // Badan papan kayu gelap
+  roundRect(x, y, w, h, 8);
+  const grad = ctx.createLinearGradient(0, y, 0, y + h);
+  grad.addColorStop(0, "#3A2210");
+  grad.addColorStop(1, "#241409");
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Bingkai samping kayu lebih terang (menyerupai plakat kayu)
+  ctx.fillStyle = "#6B4223";
+  ctx.fillRect(x + 2, y + 2, 10, h - 4);
+  ctx.fillRect(x + w - 12, y + 2, 10, h - 4);
+
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "#180C05";
+  roundRect(x, y, w, h, 8);
+  ctx.stroke();
+
+  drawRivet(x + 7, y + h / 2, 2.3);
+  drawRivet(x + w - 7, y + h / 2, 2.3);
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#FFF4DD";
+  ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+  ctx.restore();
+}
+
 function drawStartOverlay() {
-  ctx.fillStyle = "rgba(10, 7, 5, 0.58)";
+  ctx.fillStyle = "rgba(10, 7, 5, 0.25)";
   ctx.fillRect(0, 0, W, H);
+
+  drawHighScoreBadge();
 
   ctx.save();
   // Logo judul.png di bagian atas
   const logoW = 410;
   const logoH = Math.round(logoW * (SPRITE_META.title.sh / SPRITE_META.title.sw)); // ~242px
   const logoX = W / 2 - logoW / 2;
-  const logoY = 58;
+  const logoY = 82;
   if (!drawSprite("title", logoX, logoY, logoW, logoH)) {
     ctx.fillStyle = "#FFD54F";
     ctx.font = "bold 42px " + FONT_TITLE;
@@ -903,35 +1093,173 @@ function drawStartOverlay() {
     ctx.fillText("MINECART RUSH", W / 2, logoY + 120);
   }
 
-  // Papan display.png di bawah logo
-  const boardW = 460;
-  const boardH = 335;
+  // Papan display.png di bawah logo untuk tombol Mulai & Level
+  const boardW = 430;
+  const boardH = 310;
   const boardX = W / 2 - boardW / 2;
-  const boardY = 312;
+  const boardY = 342;
   const inner = drawDisplayBoard(boardX, boardY, boardW, boardH);
 
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#F5EAD6";
-  ctx.font = "bold 16px " + FONT_UI;
-  ctx.fillText("Geser kiri / kanan untuk berpindah rel", W / 2, inner.top + 28);
-
-  ctx.fillStyle = "#D7C2A6";
-  ctx.font = "14px " + FONT_UI;
-  ctx.fillText("Kumpulkan koin emas & hindari batu maupun rel putus!", W / 2, inner.top + 54);
-
-  // Badge High Score
-  ctx.fillStyle = "#FFD54F";
-  ctx.font = "bold 16px " + FONT_UI;
-  ctx.fillText(`🏆 High Score: ${highScore}`, W / 2, inner.top + 88);
-
   // Tombol MULAI menggunakan sprite btnmulai.png
-  const startBtnW = 212;
-  const startBtnH = Math.round(startBtnW * (SPRITE_META.btnStart.sh / SPRITE_META.btnStart.sw)); // ~108px
-  drawMineButton(W / 2 - startBtnW / 2, inner.bottom - startBtnH - 8, startBtnW, startBtnH, {
+  const startBtnW = 224;
+  const startBtnH = Math.round(startBtnW * (SPRITE_META.btnStart.sh / SPRITE_META.btnStart.sw)); // ~109px
+  const levelBtnW = 224;
+  const levelBtnH = 66;
+  const btnGap = 16;
+  const totalBtnsH = startBtnH + btnGap + levelBtnH;
+  const startBtnY = inner.top + (inner.height - totalBtnsH) / 2;
+
+  drawMineButton(W / 2 - startBtnW / 2, startBtnY, startBtnW, startBtnH, {
     text: "MULAI!",
     spriteKey: "btnStart",
     action: newGame
+  });
+
+  // Tombol LEVEL papan kayu senada
+  drawMineButton(W / 2 - levelBtnW / 2, startBtnY + startBtnH + btnGap, levelBtnW, levelBtnH, {
+    text: "LEVEL",
+    variant: "gold",
+    action: openLevelSelect
+  });
+
+  ctx.restore();
+}
+
+function drawLevelCard(x, y, w, h, levelNum) {
+  const lvl = LEVELS[levelNum];
+  const difficulties = { 1: "Mudah", 2: "Sedang", 3: "Sulit" };
+
+  ctx.save();
+  // Bayangan bawah kartu
+  roundRect(x, y + 5, w, h, 16);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  ctx.fill();
+
+  // Badan kartu emas/kayu tambang
+  roundRect(x, y, w, h, 16);
+  const cardGrad = ctx.createLinearGradient(0, y, 0, y + h);
+  cardGrad.addColorStop(0, "#D9A83B");
+  cardGrad.addColorStop(0.55, "#B98A28");
+  cardGrad.addColorStop(1, "#8A6017");
+  ctx.fillStyle = cardGrad;
+  ctx.fill();
+
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "#2A1608";
+  ctx.stroke();
+
+  // Garis highlight bagian atas dalam kartu
+  roundRect(x + 4, y + 4, w - 8, h - 8, 12);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "rgba(255, 240, 190, 0.35)";
+  ctx.stroke();
+
+  // Paku keling di 4 sudut kartu
+  drawRivet(x + 12, y + 12, 3);
+  drawRivet(x + w - 12, y + 12, 3);
+  drawRivet(x + 12, y + h - 12, 3);
+  drawRivet(x + w - 12, y + h - 12, 3);
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  // Judul "LEVEL X"
+  ctx.font = "900 20px " + FONT_UI;
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#231206";
+  ctx.strokeText(`LEVEL ${levelNum}`, x + w / 2, y + h * 0.36);
+  ctx.fillStyle = "#FFF5D6";
+  ctx.fillText(`LEVEL ${levelNum}`, x + w / 2, y + h * 0.36);
+
+  // Target jarak
+  ctx.font = "bold 14px " + FONT_UI;
+  ctx.fillStyle = "#2B1708";
+  ctx.fillText(`Target ${lvl.target}m`, x + w / 2, y + h * 0.60);
+
+  // Label tingkat kesulitan
+  ctx.font = "bold 12px " + FONT_UI;
+  ctx.fillStyle = "#4A2B0E";
+  ctx.fillText(difficulties[levelNum] || "", x + w / 2, y + h * 0.77);
+
+  if (levelNum > unlockedLevel) {
+    roundRect(x, y, w, h, 16);
+    ctx.fillStyle = "rgba(18, 12, 7, 0.68)";
+    ctx.fill();
+
+    const lockX = x + w / 2;
+    const lockY = y + h * 0.48;
+    ctx.beginPath();
+    ctx.arc(lockX, lockY, 10, Math.PI, 0);
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#D8C9AE";
+    ctx.stroke();
+    roundRect(lockX - 14, lockY, 28, 22, 4);
+    ctx.fillStyle = "#D8C9AE";
+    ctx.fill();
+
+    ctx.font = "bold 12px " + FONT_UI;
+    ctx.fillStyle = "#FFF5D6";
+    ctx.fillText("TERKUNCI", lockX, y + h * 0.88);
+  } else {
+    registerUiButton(`level:${levelNum}`, x, y, w, h, () => startFromLevel(levelNum));
+  }
+
+  ctx.restore();
+}
+
+function drawLevelSelectOverlay() {
+  ctx.fillStyle = "rgba(10, 7, 5, 0.32)";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  // Papan display.png besar di tengah layar untuk pemilihan level
+  const boardW = 540;
+  const boardH = 395;
+  const boardX = W / 2 - boardW / 2;
+  const boardY = 160;
+  const inner = drawDisplayBoard(boardX, boardY, boardW, boardH);
+
+  // Judul panel
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "bold 28px " + FONT_TITLE;
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = "#120A04";
+  ctx.strokeText("PILIH LEVEL", W / 2, inner.top + 26);
+  ctx.fillStyle = "#FFD54F";
+  ctx.fillText("PILIH LEVEL", W / 2, inner.top + 26);
+
+  // 3 kartu level sejajar horizontal di dalam papan
+  const levelKeys = [1, 2, 3];
+  const cardGap = 14;
+  const padX = 8;
+  const cardW = Math.floor((inner.width - padX * 2 - cardGap * 2) / 3);
+  const cardH = 172;
+  const totalCardsW = cardW * 3 + cardGap * 2;
+  const startX = W / 2 - totalCardsW / 2;
+  const cardY = inner.top + 64;
+
+  levelKeys.forEach((lvlNum, idx) => {
+    const cx = startX + idx * (cardW + cardGap);
+    drawLevelCard(cx, cardY, cardW, cardH, lvlNum);
+  });
+
+  ctx.font = "bold 13px " + FONT_UI;
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#F5EAD6";
+  ctx.fillText(
+    unlockedLevel === 0 ? "Mainkan dulu untuk membuka level" : "Pilih level yang sudah terbuka",
+    W / 2,
+    inner.bottom - 10
+  );
+
+  // Tombol KEMBALI di bawah papan
+  const backBtnW = 220;
+  const backBtnH = 62;
+  drawMineButton(W / 2 - backBtnW / 2, boardY + boardH + 34, backBtnW, backBtnH, {
+    text: "KEMBALI",
+    variant: "gold",
+    action: goToMenu
   });
 
   ctx.restore();
@@ -1036,12 +1364,30 @@ function drawBoardModal(title, titleColor, lines, buttons) {
 }
 
 function drawCornerPlaque(x, y, w, h, label, activeAlert, action) {
+  const pad = 8;
+  const btnId = `corner:${Math.round(x)}:${Math.round(y)}`;
+  const { isPressed, isHovered, scale, offsetY } = getButtonAnimState(btnId, x - pad, y - pad, w + pad * 2, h + pad * 2);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
   ctx.save();
+  ctx.translate(cx, cy + offsetY);
+  ctx.scale(scale, scale);
+  ctx.translate(-cx, -cy);
+
   roundRect(x, y, w, h, 7);
   ctx.fillStyle = activeAlert ? "rgba(184, 37, 24, 0.92)" : "rgba(38, 23, 13, 0.9)";
   ctx.fill();
-  ctx.strokeStyle = "#8C8782";
+
+  if (isHovered || isPressed) {
+    roundRect(x, y, w, h, 7);
+    ctx.fillStyle = isPressed ? "rgba(0, 0, 0, 0.2)" : "rgba(255, 240, 200, 0.1)";
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = isHovered ? "#D9C7B0" : "#8C8782";
   ctx.lineWidth = 1.8;
+  roundRect(x, y, w, h, 7);
   ctx.stroke();
 
   drawRivet(x + 8, y + h / 2, 2.4);
@@ -1055,8 +1401,7 @@ function drawCornerPlaque(x, y, w, h, label, activeAlert, action) {
   ctx.restore();
 
   // Area sentuh diperluas sedikit agar nyaman ditekan di layar HP
-  const pad = 8;
-  registerUiButton(x - pad, y - pad, w + pad * 2, h + pad * 2, action);
+  registerUiButton(btnId, x - pad, y - pad, w + pad * 2, h + pad * 2, action);
 }
 
 function drawMuteBtn() {
@@ -1069,10 +1414,14 @@ function drawPauseBtn() {
 
 function draw() {
   uiButtons = [];
-  drawBackground();
-  drawSparks();
-  drawItems();
-  drawPlayer();
+  const inMenu = isMenuState(gameState);
+  drawBackground(!inMenu);
+
+  if (!inMenu) {
+    drawSparks();
+    drawItems();
+    drawPlayer();
+  }
   drawCaveLighting();
 
   if ([STATE.PLAYING, STATE.PAUSED, STATE.LEVEL_COMPLETE, STATE.GAME_OVER, STATE.WIN].includes(gameState)) {
@@ -1083,6 +1432,8 @@ function draw() {
 
   if (gameState === STATE.START) {
     drawStartOverlay();
+  } else if (gameState === STATE.LEVEL_SELECT) {
+    drawLevelSelectOverlay();
   } else if (gameState === STATE.PAUSED) {
     drawBoardModal(
       "PAUSE",
@@ -1092,8 +1443,8 @@ function draw() {
         `Jarak: ${Math.floor(distance)} / ${LEVELS[currentLevel].target}m   |   Skor: ${score}`
       ],
       [
-        { text: "LANJUT", variant: "gold", action: resumeGame },
         { text: "ULANG LEVEL", spriteKey: "btnRestart", variant: "red", action: retryLevel },
+        { text: "LANJUT", variant: "gold", action: resumeGame },
         { text: "MENU UTAMA", variant: "slate", action: goToMenu }
       ]
     );
@@ -1138,6 +1489,18 @@ function gameLoop(timestamp) {
   lastTime = timestamp;
   accumulator += delta;
 
+  if (pointerState.clickTimer > 0) {
+    pointerState.clickTimer = Math.max(0, pointerState.clickTimer - delta);
+    if (pointerState.clickTimer === 0) {
+      pointerState.clickBtnId = null;
+      if (pointerState.pendingAction) {
+        const actionToRun = pointerState.pendingAction;
+        pointerState.pendingAction = null;
+        runAction(actionToRun);
+      }
+    }
+  }
+
   while (accumulator >= TICK_MS) {
     if (gameState === STATE.PLAYING) update();
     accumulator -= TICK_MS;
@@ -1153,9 +1516,23 @@ function moveLane(direction) {
 }
 
 window.addEventListener("keydown", (e) => {
+  getAudio();
   const key = e.key.toLowerCase();
   if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) || e.code === "Space") {
     e.preventDefault();
+  }
+
+  if (gameState === STATE.LEVEL_SELECT && !e.repeat) {
+    if (e.key === "Escape" || e.key === "Backspace" || key === "q") {
+      runAction(goToMenu);
+      return;
+    }
+  }
+
+  if ([STATE.START, STATE.LEVEL_SELECT].includes(gameState) && !e.repeat && /^[1-3]$/.test(e.key)) {
+    const level = Number(e.key);
+    if (level <= unlockedLevel) runAction(() => startFromLevel(level));
+    return;
   }
 
   if (gameState === STATE.PLAYING && !e.repeat) {
@@ -1212,7 +1589,7 @@ function findUiButton(x, y) {
 function handlePointer(x, y) {
   const button = findUiButton(x, y);
   if (button) {
-    button.action();
+    triggerUiButton(button);
     return;
   }
 
@@ -1223,13 +1600,44 @@ function handlePointer(x, y) {
 
 canvas.addEventListener("mousemove", (e) => {
   const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+  pointerState.x = x;
+  pointerState.y = y;
   canvas.style.cursor = findUiButton(x, y) ? "pointer" : "default";
+});
+
+canvas.addEventListener("mouseleave", () => {
+  pointerState.x = -999;
+  pointerState.y = -999;
 });
 
 canvas.addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
   const { x, y } = getCanvasCoords(e.clientX, e.clientY);
-  handlePointer(x, y);
+  pointerState.x = x;
+  pointerState.y = y;
+
+  const button = findUiButton(x, y);
+  if (button) {
+    pointerState.down = true;
+    pointerState.downBtnId = button.id;
+  } else if (gameState === STATE.PLAYING) {
+    moveLane(x < W / 2 ? -1 : 1);
+  }
+  getAudio();
+});
+
+window.addEventListener("mouseup", (e) => {
+  if (!pointerState.down) return;
+  const pressedId = pointerState.downBtnId;
+  pointerState.down = false;
+  pointerState.downBtnId = null;
+
+  if (e.button !== 0 || !pressedId) return;
+  const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+  const button = findUiButton(x, y);
+  if (button && button.id === pressedId) {
+    triggerUiButton(button);
+  }
 });
 
 // Dukungan layar sentuh HP: mendukung Geser (Swipe kiri/kanan) MAUPUN Tap sisi layar
@@ -1250,6 +1658,12 @@ canvas.addEventListener("touchstart", (e) => {
   touchState.startX = x;
   touchState.startY = y;
   touchState.swiped = false;
+
+  const btnAtStart = findUiButton(x, y);
+  if (btnAtStart) {
+    pointerState.down = true;
+    pointerState.downBtnId = btnAtStart.id;
+  }
 }, { passive: false });
 
 canvas.addEventListener("touchmove", (e) => {
@@ -1264,11 +1678,15 @@ canvas.addEventListener("touchmove", (e) => {
   if (Math.abs(dx) >= SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
     moveLane(dx > 0 ? 1 : -1);
     touchState.swiped = true;
+    pointerState.down = false;
+    pointerState.downBtnId = null;
   }
 }, { passive: false });
 
 canvas.addEventListener("touchend", (e) => {
   e.preventDefault();
+  pointerState.down = false;
+  pointerState.downBtnId = null;
   if (!touchState.active) return;
 
   const touch = e.changedTouches[0];
@@ -1278,7 +1696,7 @@ canvas.addEventListener("touchend", (e) => {
     // Jika bukan swipe (hanya tap), cek tombol UI atau tap sisi kiri/kanan layar
     const btnAtStart = findUiButton(touchState.startX, touchState.startY);
     if (btnAtStart) {
-      btnAtStart.action();
+      triggerUiButton(btnAtStart);
     } else {
       handlePointer(x, y);
     }
@@ -1289,8 +1707,11 @@ canvas.addEventListener("touchend", (e) => {
 }, { passive: false });
 
 canvas.addEventListener("touchcancel", () => {
+  pointerState.down = false;
+  pointerState.downBtnId = null;
   touchState.active = false;
   touchState.swiped = false;
 });
 
+startMenuBgm();
 gameLoop();
