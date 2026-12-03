@@ -888,7 +888,6 @@ function registerUiButton(id, x, y, w, h, action) {
 
 function triggerUiButton(button) {
   if (!button || pointerState.pendingAction) return;
-  playClickSound();
   pointerState.clickBtnId = button.id;
   pointerState.clickTimer = BUTTON_CLICK_ANIM_MS;
   pointerState.pendingAction = button.rawAction;
@@ -1443,7 +1442,7 @@ function gameLoop(timestamp) {
       if (pointerState.pendingAction) {
         const actionToRun = pointerState.pendingAction;
         pointerState.pendingAction = null;
-        actionToRun();
+        runAction(actionToRun);
       }
     }
   }
